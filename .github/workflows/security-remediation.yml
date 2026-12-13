@@ -1,0 +1,66 @@
+name: Validate security dependency updates
+on:
+  push:
+    branches:
+      - security/dependency-remediation-2026-12-14
+    paths:
+      - frontend/package.json
+      - .github/workflows/security-remediation.yml
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Regenerate dependency lockfile
+        working-directory: frontend
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updated-package-lock
+          path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Check resolved dependency versions
+        working-directory: frontend
+        run: npm ls webpack-dev-middleware cross-spawn websocket-driver node-forge
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Run tests
+        working-directory: frontend
+        run: npm test -- --watchAll=false --passWithNoTests
+      - name: Report remaining vulnerabilities
+        working-directory: frontend
+        run: npm audit --json
+        continue-on-error: true
+  commit-lockfile:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: security/dependency-remediation-2026-12-14
+      - uses: actions/download-artifact@v4
+        with:
+          name: updated-package-lock
+          path: frontend
+      - name: Commit verified lockfile
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/package-lock.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Regenerate and validate security dependency lockfile"
+            git push origin HEAD:security/dependency-remediation-2026-12-14
+          fi
